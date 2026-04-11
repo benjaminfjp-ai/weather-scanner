@@ -1,12 +1,13 @@
 import requests
 import time
-import json
 from datetime import datetime
 import pandas as pd
+import json
 from dotenv import load_dotenv
 import os
 
-# Telegram 配置
+load_dotenv()
+
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
@@ -31,13 +32,13 @@ def get_all_active_markets():
             "ascending": "false"
         })
         data = resp.json()
-        if not data:
+        if not data or not isinstance(data, list):
             break
         markets.extend(data)
         if len(data) < 200:
             break
         offset += 200
-        time.sleep(0.3)
+        time.sleep(0.4)
     return markets
 
 def is_weather_market(market):
@@ -56,11 +57,23 @@ def get_orderbook_liquidity(token_id):
     except:
         return 0
 
+def safe_get_prices(market):
+    """修复后的价格解析函数"""
+    outcome_prices = market.get("outcomePrices")
+    if isinstance(outcome_prices, str):
+        try:
+            outcome_prices = json.loads(outcome_prices)
+        except:
+            outcome_prices = None
+    if isinstance(outcome_prices, list):
+        return [float(p) for p in outcome_prices]
+    return [0.0] * len(market.get("outcomes", []))
+
 def analyze_market(market):
     question = market.get("question", "")
-    outcomes = market.get("outcomes", [])
-    prices = [float(p) for p in (market.get("outcomePrices") or ["0"]*len(outcomes))]
-    clob_tokens = market.get("clobTokenIds", [])
+    outcomes = market.get("outcomes", []) or []
+    prices = safe_get_prices(market)
+    clob_tokens = market.get("clobTokenIds", []) or []
     
     if len(prices) < 2 or not clob_tokens:
         return None
@@ -73,7 +86,7 @@ def analyze_market(market):
     for i, prob in enumerate(prices):
         if prob > 0.97 and i != max_prob_idx:
             outcome_text = outcomes[i] if outcomes else f"Outcome {i}"
-            token_id = clob_tokens[i] if clob_tokens else None
+            token_id = clob_tokens[i] if i < len(clob_tokens) else None
             if token_id:
                 liquidity = get_orderbook_liquidity(token_id)
                 if liquidity >= 3000:
@@ -105,13 +118,14 @@ def main_scan():
             results.append(analysis)
     
     if results:
+        print(f"\n✅ 找到 {len(results)} 个符合条件的天气机会！")
         for r in results:
-            print(f"\n找到机会！ {r['market_title']}")
+            print(f"\n标题: {r['market_title']}")
             print(f"最高概率: {r['max_prob_outcome']} ({r['max_prob']:.1%})")
             for c in r['candidates']:
-                print(f"→ No概率 {c['prob']:.1%} | 卖单 ${c['liquidity_usd']} | {r['url']}")
-        # Telegram 推送
-        msg = f"🚨 找到 {len(results)} 个高概率天气机会！\n请立刻查看Polymarket下单。"
+                print(f"→ No概率 {c['prob']:.1%} | 卖单流动性 ${c['liquidity_usd']} | {r['url']}")
+        
+        msg = f"🚨 **找到 {len(results)} 个高概率天气机会！**\n请立刻查看并下单。"
         send_telegram(msg)
     else:
         print("本次未找到符合条件的选项。")
